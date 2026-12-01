@@ -106,12 +106,16 @@ touch "$APP_BUNDLE"
 
 echo "==> [3/3] Creating distributable disk image ($DMG_PATH)..."
 rm -f "$DMG_PATH"
+DMG_STAGE="$(mktemp -d)"
+cp -R "$APP_BUNDLE" "$DMG_STAGE/$APP_NAME.app"
+ln -s /Applications "$DMG_STAGE/Applications"
 hdiutil create \
     -volname "$APP_NAME" \
-    -srcfolder "$APP_BUNDLE" \
+    -srcfolder "$DMG_STAGE" \
     -ov \
     -format UDZO \
     "$DMG_PATH" >/dev/null
+rm -rf "$DMG_STAGE"
 
 echo ""
 echo "Success!"

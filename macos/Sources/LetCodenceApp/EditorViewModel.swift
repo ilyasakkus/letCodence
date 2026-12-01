@@ -199,6 +199,7 @@ final class IdeState {
 
     // Project Explorer Tree
     private(set) var treeRows: [TreeRow] = []
+    private(set) var treeRevision: Int = 0
     private var expandedDirectories: Set<String> = []
     var selectedTreePath: String?
 
@@ -269,14 +270,14 @@ final class IdeState {
         self.engineVersion = coreVersion()
 
         let isScreenshotExport = CommandLine.arguments.contains("--export-screenshots")
-        if let candidate = Self.resolveInitialWorkspace(explicit: initialWorkspacePath) {
+        if let candidate = restoreInitialWorkspacePath(explicit: initialWorkspacePath) {
             openWorkspace(at: candidate, showAlertOnFailure: false, startPty: !isScreenshotExport)
         } else if !isScreenshotExport {
             terminal.start(workingDirectory: NSHomeDirectory())
         }
     }
 
-    private static func resolveInitialWorkspace(explicit: String?) -> String? {
+    private func restoreInitialWorkspacePath(explicit: String?) -> String? {
         if let explicit, FileManager.default.fileExists(atPath: explicit) {
             return explicit
         }
@@ -297,6 +298,9 @@ final class IdeState {
                 relativeTo: nil,
                 bookmarkDataIsStale: &isStale
             ) {
+                if url.startAccessingSecurityScopedResource() {
+                    self.securityScopedURL = url
+                }
                 let p = url.path(percentEncoded: false)
                 if FileManager.default.isReadableFile(atPath: p) {
                     return p
@@ -378,8 +382,8 @@ final class IdeState {
                 }
             }
 
+            // 1. Render top-level directory tree immediately (< 1ms) on the main thread
             rebuildTreeRows()
-            refreshGitState()
             configureRunPresetsForWorkspace()
 
             tabs.removeAll()
@@ -394,8 +398,29 @@ final class IdeState {
                 }
             }
 
-            statusText = "Opened \(projectName) (\(indexedFileCount) files)"
-            updateFuzzyResults()
+            statusText = "Indexing \(projectName)…"
+
+            // 2. Index nested files & Git statuses asynchronously off the main thread
+            if isSnapshotMode || CommandLine.arguments.contains("--export-screenshots") {
+                _ = try? ws.refreshIndex()
+                refreshGitStateFromMemory()
+                if tabs.isEmpty { openStarterProjectFiles() }
+                updateFuzzyResults()
+                statusText = "Opened \(projectName) (\(indexedFileCount) files)"
+            } else {
+                Task {
+                    await Task.detached {
+                        _ = try? ws.refreshIndex()
+                    }.value
+                    guard self.workspace === ws else { return }
+                    self.refreshGitStateFromMemory()
+                    if self.tabs.isEmpty {
+                        self.openStarterProjectFiles()
+                    }
+                    self.updateFuzzyResults()
+                    self.statusText = "Opened \(self.projectName) (\(self.indexedFileCount) files)"
+                }
+            }
         } catch {
             let msg = error.localizedDescription
             statusText = "Failed to open folder: \(msg)"
@@ -463,6 +488,17 @@ final class IdeState {
             }
         }
 
+        if openedCount == 0 {
+            // Also check immediate root files before background indexing finishes
+            if let rootNodes = try? workspace?.listDirectory(dirPath: rootPath) {
+                for node in rootNodes where !node.isDir {
+                    openFile(at: node.path)
+                    openedCount += 1
+                    if openedCount >= 2 { break }
+                }
+            }
+        }
+
         if openedCount == 0, let ws = workspace {
             for item in ws.fuzzyFindFiles(query: "", limit: 2) {
                 openFile(at: item.path)
@@ -496,6 +532,7 @@ final class IdeState {
         var rows: [TreeRow] = []
         appendChildren(of: rootPath, depth: 0, workspace: ws, into: &rows)
         treeRows = rows
+        treeRevision &+= 1
         isGitRepo = ws.isGitRepo()
         gitBranch = ws.gitBranch()
         indexedFileCount = ws.indexedFileCount()
@@ -527,7 +564,17 @@ final class IdeState {
             gitCommits = []
             return
         }
-        _ = try? ws.refreshIndex()
+        Task {
+            await Task.detached {
+                _ = try? ws.refreshIndex()
+            }.value
+            guard self.workspace === ws else { return }
+            self.refreshGitStateFromMemory()
+        }
+    }
+
+    private func refreshGitStateFromMemory() {
+        guard let ws = workspace else { return }
         isGitRepo = ws.isGitRepo()
         gitBranch = ws.gitBranch()
         if isGitRepo {

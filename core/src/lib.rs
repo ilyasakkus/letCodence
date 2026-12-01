@@ -408,6 +408,8 @@ mod tests {
     fn test_workspace_indexing_and_fuzzy_search() {
         let manifest_dir = env!("CARGO_MANIFEST_DIR");
         let ws = IdeWorkspace::open(manifest_dir.into()).unwrap();
+        let count = ws.refresh_index().unwrap();
+        assert!(count >= 3);
         assert!(ws.indexed_file_count() >= 3);
 
         let matches = ws.fuzzy_find_files("syntax".into(), 10);

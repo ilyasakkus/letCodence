@@ -164,16 +164,24 @@ impl IdeWorkspace {
             });
         }
 
+        let has_git = root_buf.join(".git").exists() || check_is_git_repo(&root_buf);
+        let initial_branch = if has_git {
+            read_git_branch(&root_buf)
+        } else {
+            String::new()
+        };
+
+        // Return immediately (< 1ms) so the UI renders top-level folders right away;
+        // full recursive indexing & git status run asynchronously via `refresh_index()`.
         let ws = Self {
             state: RwLock::new(WorkspaceState {
                 root: root_buf,
                 indexed_files: Vec::new(),
                 git_statuses: HashMap::new(),
-                git_branch: String::new(),
-                has_git_repo: false,
+                git_branch: initial_branch,
+                has_git_repo: has_git,
             }),
         };
-        ws.refresh_index()?;
         Ok(ws)
     }
 
@@ -233,7 +241,25 @@ impl IdeWorkspace {
                 let name = entry.file_name().to_str().unwrap_or("");
                 !matches!(
                     name,
-                    ".git" | ".DS_Store" | "target" | ".build" | ".swiftpm" | "node_modules" | "DerivedData"
+                    ".git"
+                        | ".DS_Store"
+                        | "target"
+                        | ".build"
+                        | ".swiftpm"
+                        | "node_modules"
+                        | "DerivedData"
+                        | "Pods"
+                        | ".gradle"
+                        | ".dart_tool"
+                        | ".next"
+                        | ".nuxt"
+                        | ".turbo"
+                        | "venv"
+                        | ".venv"
+                        | "__pycache__"
+                        | "dist"
+                        | "coverage"
+                        | "vendor"
                 )
             })
             .build();
@@ -382,7 +408,7 @@ impl IdeWorkspace {
             return Vec::new();
         };
         let Ok(out) = git_cmd(&root)
-            .args(["status", "--porcelain=v1", "-uall"])
+            .args(["status", "--porcelain=v1", "-unormal"])
             .output()
         else {
             return Vec::new();
@@ -789,7 +815,7 @@ fn read_git_branch(root: &Path) -> String {
 fn read_git_statuses(root: &Path) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let Ok(out) = git_cmd(root)
-        .args(["status", "--porcelain=v1", "-uall"])
+        .args(["status", "--porcelain=v1", "-unormal"])
         .output()
     else {
         return map;

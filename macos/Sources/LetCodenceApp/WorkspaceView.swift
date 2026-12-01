@@ -572,8 +572,8 @@ private struct ProjectExplorerList: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(16)
-        } else {
-            AdaptiveVerticalScroll(isSnapshot: state.isSnapshotMode) {
+        } else if state.isSnapshotMode {
+            AdaptiveVerticalScroll(isSnapshot: true) {
                 VStack(alignment: .leading, spacing: 1) {
                     ForEach(state.treeRows) { row in
                         let isSelected = (state.selectedTreePath == row.node.path)
@@ -614,35 +614,23 @@ private struct ProjectExplorerList: View {
                         .padding(.leading, CGFloat(row.depth) * 14 + 8)
                         .padding(.trailing, 8)
                         .frame(height: 23)
-                        .contentShape(Rectangle())
                         .background(
                             isSelected ? IdeTheme.selectionBg : Color.clear,
                             in: RoundedRectangle(cornerRadius: 4)
                         )
-                        .onTapGesture {
-                            state.selectedTreePath = row.node.path
-                            state.toggleDirectory(row.node)
-                        }
-                        .contextMenu {
-                            if row.node.isDir {
-                                Button("New File Here…") {
-                                    state.promptNewFile(inDirectory: row.node.path)
-                                }
-                            } else {
-                                Button("Open") {
-                                    state.openFile(at: row.node.path)
-                                }
-                            }
-                            Divider()
-                            Button("Reveal in Finder") {
-                                state.revealInFinder(row.node.path)
-                            }
-                        }
                     }
                 }
                 .padding(.horizontal, 4)
                 .padding(.vertical, 6)
             }
+        } else {
+            // Native AppKit NSTableView for guaranteed rendering & instant scrolling on all macOS versions
+            NativeProjectTreeView(
+                state: state,
+                treeRevision: state.treeRevision,
+                selectedPath: state.selectedTreePath
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -833,8 +821,8 @@ private struct StructureOutlineList: View {
                         .foregroundStyle(IdeTheme.textSecondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                AdaptiveVerticalScroll(isSnapshot: state.isSnapshotMode) {
+            } else if state.isSnapshotMode {
+                AdaptiveVerticalScroll(isSnapshot: true) {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(Array(tab.symbols.enumerated()), id: \.offset) { _, sym in
                             let badge = IdeTheme.symbolBadge(for: sym.kind)
@@ -864,19 +852,18 @@ private struct StructureOutlineList: View {
                             .padding(.leading, CGFloat(sym.depth) * 14 + 8)
                             .padding(.trailing, 8)
                             .frame(height: 23)
-                            .contentShape(Rectangle())
                             .background(
                                 isCurrent ? IdeTheme.selectionBg : Color.clear,
                                 in: RoundedRectangle(cornerRadius: 4)
                             )
-                            .onTapGesture {
-                                tab.jumpToLine(sym.line)
-                            }
                         }
                     }
                     .padding(.horizontal, 4)
                     .padding(.vertical, 6)
                 }
+            } else {
+                NativeStructureListView(tab: tab, highlightRevision: tab.highlightRevision)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
             Text("No active file")
