@@ -81,14 +81,23 @@ final class PtyTerminalSession {
         self.masterFD = master
         self.process = proc
         self.isAlive = true
+        self.readSource = Self.makeNonisolatedReadSource(fd: master) { [weak self] chunk in
+            Task { @MainActor [weak self] in
+                self?.appendOutput(chunk)
+            }
+        }
+    }
 
-        let source = DispatchSource.makeReadSource(fileDescriptor: master, queue: .global(qos: .userInteractive))
-        let capturedFD = master
-        source.setEventHandler { [weak self] in
+    nonisolated private static func makeNonisolatedReadSource(
+        fd: Int32,
+        onChunk: @escaping @Sendable (String) -> Void
+    ) -> DispatchSourceRead {
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global(qos: .userInteractive))
+        source.setEventHandler {
             var buf = [UInt8](repeating: 0, count: 8192)
             var collected = Data()
             while true {
-                let n = Darwin.read(capturedFD, &buf, buf.count)
+                let n = Darwin.read(fd, &buf, buf.count)
                 if n > 0 {
                     collected.append(buf, count: n)
                 } else {
@@ -98,15 +107,13 @@ final class PtyTerminalSession {
             guard !collected.isEmpty else { return }
             let raw = String(decoding: collected, as: UTF8.self)
             let cleaned = Self.sanitizeTerminalStream(raw)
-            Task { @MainActor [weak self] in
-                self?.appendOutput(cleaned)
-            }
+            onChunk(cleaned)
         }
         source.setCancelHandler {
-            Darwin.close(capturedFD)
+            Darwin.close(fd)
         }
         source.resume()
-        self.readSource = source
+        return source
     }
 
     func sendCommand(_ command: String) {

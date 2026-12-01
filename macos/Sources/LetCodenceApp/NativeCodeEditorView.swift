@@ -12,6 +12,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 860, height: 560))
+        scrollView.clipsToBounds = true
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
@@ -32,6 +33,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
             frame: NSRect(x: 0, y: 0, width: 860, height: 560),
             textContainer: textContainer
         )
+        textView.clipsToBounds = true
         textView.minSize = NSSize(width: 0, height: 0)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
@@ -224,7 +226,7 @@ final class CodeTextView: NSTextView {
         }
 
         IdeTheme.currentLineNSBg.setFill()
-        lineRect.intersection(rect).fill()
+        lineRect.intersection(bounds).intersection(rect).fill()
     }
 
     override func insertTab(_ sender: Any?) {
@@ -292,6 +294,7 @@ final class LineNumberGutterView: NSRulerView {
         super.init(scrollView: textView.enclosingScrollView, orientation: .verticalRuler)
         self.clientView = textView
         self.ruleThickness = 50
+        self.clipsToBounds = true
 
         NotificationCenter.default.addObserver(
             self,
@@ -311,13 +314,21 @@ final class LineNumberGutterView: NSRulerView {
     }
 
     override func drawHashMarksAndLabels(in rect: NSRect) {
+        // CRITICAL: On macOS 14+, NSView.clipsToBounds defaults to false across shared backing layers!
+        // Always clamp background fill to `[0 .. ruleThickness]` so the ruler never overpaints sibling views.
+        let clampedRect = NSRect(
+            x: 0,
+            y: max(0, rect.minY),
+            width: ruleThickness,
+            height: min(bounds.height, rect.height)
+        )
         IdeTheme.gutterNSBg.setFill()
-        rect.fill()
+        clampedRect.fill()
 
         NSColor(calibratedWhite: 1.0, alpha: 0.06).setStroke()
         let border = NSBezierPath()
-        border.move(to: NSPoint(x: bounds.maxX - 0.5, y: bounds.minY))
-        border.line(to: NSPoint(x: bounds.maxX - 0.5, y: bounds.maxY))
+        border.move(to: NSPoint(x: ruleThickness - 0.5, y: clampedRect.minY))
+        border.line(to: NSPoint(x: ruleThickness - 0.5, y: clampedRect.maxY))
         border.lineWidth = 1.0
         border.stroke()
 
