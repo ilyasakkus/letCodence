@@ -1,35 +1,35 @@
 import AppKit
+import LetCodenceCore
 import SwiftUI
 
-/// Bridges a high-performance AppKit `NSTextView` + line-number ruler into SwiftUI.
+/// Bridges a TextKit 1 `CodeTextView` + `LineNumberGutterView` with Rust Tree-sitter highlighting.
 struct NativeCodeEditorView: NSViewRepresentable {
-    var viewModel: EditorViewModel
+    var tab: EditorTab
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(viewModel: viewModel)
+        Coordinator(tab: tab)
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 820, height: 600))
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 860, height: 560))
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = EditorTheme.background
+        scrollView.backgroundColor = IdeTheme.editorNSBg
 
-        // Explicit TextKit 1 stack for deterministic, synchronous glyph layout & gutter sync
         let textStorage = NSTextStorage()
         let layoutManager = NSLayoutManager()
         textStorage.addLayoutManager(layoutManager)
 
         let textContainer = NSTextContainer(
-            containerSize: NSSize(width: 820, height: CGFloat.greatestFiniteMagnitude)
+            containerSize: NSSize(width: 860, height: CGFloat.greatestFiniteMagnitude)
         )
         textContainer.widthTracksTextView = true
         layoutManager.addTextContainer(textContainer)
 
-        let textView = NSTextView(
-            frame: NSRect(x: 0, y: 0, width: 820, height: 600),
+        let textView = CodeTextView(
+            frame: NSRect(x: 0, y: 0, width: 860, height: 560),
             textContainer: textContainer
         )
         textView.minSize = NSSize(width: 0, height: 0)
@@ -38,36 +38,27 @@ struct NativeCodeEditorView: NSViewRepresentable {
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
 
-        // Code-editor typography & colors
-        textView.font = EditorTheme.font
-        textView.textColor = EditorTheme.plainText
-        textView.backgroundColor = EditorTheme.background
-        textView.insertionPointColor = NSColor.systemBlue
+        textView.font = IdeTheme.editorFont
+        textView.textColor = IdeTheme.plainNSText
+        textView.backgroundColor = IdeTheme.editorNSBg
+        textView.insertionPointColor = NSColor(calibratedRed: 0.34, green: 0.66, blue: 0.96, alpha: 1.0)
         textView.selectedTextAttributes = [
-            .backgroundColor: NSColor.selectedContentBackgroundColor.withAlphaComponent(0.45)
+            .backgroundColor: NSColor(calibratedRed: 0.13, green: 0.26, blue: 0.51, alpha: 0.85)
         ]
-        textView.textContainerInset = NSSize(width: 12, height: 14)
+        textView.textContainerInset = NSSize(width: 12, height: 10)
         textView.isRichText = false
         textView.importsGraphics = false
         textView.allowsUndo = true
         textView.usesFindBar = true
 
-        // Disable prose substitutions for source code editing
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.isContinuousSpellCheckingEnabled = false
 
-        textView.string = viewModel.programmaticText
-        SyntaxStyler.apply(to: textView)
-        layoutManager.ensureLayout(for: textContainer)
-        textView.delegate = context.coordinator
-
-        scrollView.documentView = textView
-
-        // Native AppKit vertical line-number gutter
         let gutter = LineNumberGutterView(textView: textView)
+        scrollView.documentView = textView
         scrollView.verticalRulerView = gutter
         scrollView.hasVerticalRuler = true
         scrollView.rulersVisible = true
@@ -75,39 +66,78 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.textStorage = textStorage
         context.coordinator.textView = textView
         context.coordinator.gutterView = gutter
-        context.coordinator.lastProgrammaticRevision = viewModel.programmaticRevision
+        textView.delegate = context.coordinator
+
+        context.coordinator.loadFullDocument(from: tab)
 
         return scrollView
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        context.coordinator.viewModel = viewModel
+        let coord = context.coordinator
+        let switchedTab = (coord.currentTabID != tab.id)
+        coord.tab = tab
 
-        if context.coordinator.lastProgrammaticRevision != viewModel.programmaticRevision,
-           let textView = context.coordinator.textView
+        if switchedTab || coord.lastProgrammaticRevision != tab.programmaticRevision {
+            coord.loadFullDocument(from: tab)
+        } else if coord.lastHighlightRevision != tab.highlightRevision, let tv = coord.textView {
+            TreeSitterStyler.apply(spans: tab.highlightSpans, to: tv)
+            coord.lastHighlightRevision = tab.highlightRevision
+        }
+
+        if coord.lastJumpRevision != tab.jumpRevision,
+           let offset = tab.pendingJumpUTF16Offset,
+           let tv = coord.textView
         {
-            context.coordinator.isApplyingProgrammaticUpdate = true
-            textView.string = viewModel.programmaticText
-            SyntaxStyler.apply(to: textView)
-            textView.setSelectedRange(NSRange(location: 0, length: 0))
-            context.coordinator.isApplyingProgrammaticUpdate = false
-            context.coordinator.lastProgrammaticRevision = viewModel.programmaticRevision
-            context.coordinator.gutterView?.needsDisplay = true
+            coord.lastJumpRevision = tab.jumpRevision
+            let safeLoc = min(max(0, offset), (tv.string as NSString).length)
+            let lineRange = (tv.string as NSString).lineRange(for: NSRange(location: safeLoc, length: 0))
+            tv.setSelectedRange(NSRange(location: safeLoc, length: 0))
+            tv.scrollRangeToVisible(lineRange)
+            tv.needsDisplay = true
+            coord.gutterView?.activeLine = tab.cursorLine
+            coord.gutterView?.needsDisplay = true
         }
     }
 
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
-        var viewModel: EditorViewModel
-        // Strongly retain NSTextStorage (NSLayoutManager holds an unowned/weak reference to it)
+        var tab: EditorTab
+        var currentTabID: UUID
         var textStorage: NSTextStorage?
-        weak var textView: NSTextView?
+        weak var textView: CodeTextView?
         weak var gutterView: LineNumberGutterView?
-        var lastProgrammaticRevision: Int = 0
+
+        var lastProgrammaticRevision: Int = -1
+        var lastHighlightRevision: Int = -1
+        var lastJumpRevision: Int = -1
         var isApplyingProgrammaticUpdate: Bool = false
 
-        init(viewModel: EditorViewModel) {
-            self.viewModel = viewModel
+        init(tab: EditorTab) {
+            self.tab = tab
+            self.currentTabID = tab.id
+        }
+
+        func loadFullDocument(from targetTab: EditorTab) {
+            guard let tv = textView else { return }
+            isApplyingProgrammaticUpdate = true
+            currentTabID = targetTab.id
+
+            let text = (try? targetTab.engine.getText()) ?? targetTab.programmaticText
+            tv.string = text
+            TreeSitterStyler.apply(spans: targetTab.highlightSpans, to: tv)
+            if let lm = tv.layoutManager, let tc = tv.textContainer {
+                lm.ensureLayout(for: tc)
+            }
+            tv.setSelectedRange(NSRange(location: 0, length: 0))
+
+            lastProgrammaticRevision = targetTab.programmaticRevision
+            lastHighlightRevision = targetTab.highlightRevision
+            isApplyingProgrammaticUpdate = false
+
+            gutterView?.activeLine = targetTab.cursorLine
+            gutterView?.needsDisplay = true
+            tv.needsDisplay = true
         }
 
         func textView(
@@ -118,21 +148,25 @@ struct NativeCodeEditorView: NSViewRepresentable {
             guard !isApplyingProgrammaticUpdate, let replacementString else {
                 return true
             }
-            _ = viewModel.applyIncrementalEdit(range: affectedCharRange, replacement: replacementString)
+            _ = tab.applyIncrementalEdit(range: affectedCharRange, replacement: replacementString)
             return true
         }
 
         func textDidChange(_ notification: Notification) {
-            guard !isApplyingProgrammaticUpdate, let textView else { return }
-            viewModel.reconcileIfNeeded(currentEditorString: textView.string)
-            SyntaxStyler.apply(to: textView)
-            updateCursorPosition(in: textView)
+            guard !isApplyingProgrammaticUpdate, let tv = textView else { return }
+            tab.reconcileAndHighlight(currentEditorString: tv.string)
+            TreeSitterStyler.apply(spans: tab.highlightSpans, to: tv)
+            lastHighlightRevision = tab.highlightRevision
+            updateCursorPosition(in: tv)
             gutterView?.needsDisplay = true
+            tv.needsDisplay = true
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
-            guard let textView else { return }
-            updateCursorPosition(in: textView)
+            guard let tv = textView else { return }
+            updateCursorPosition(in: tv)
+            gutterView?.needsDisplay = true
+            tv.needsDisplay = true
         }
 
         private func updateCursorPosition(in textView: NSTextView) {
@@ -148,76 +182,116 @@ struct NativeCodeEditorView: NSViewRepresentable {
             }
             let column = prefix.distance(from: lastNewlineIndex, to: prefix.endIndex) + 1
 
-            viewModel.cursorLine = line
-            viewModel.cursorColumn = column
+            tab.cursorLine = line
+            tab.cursorColumn = column
+            gutterView?.activeLine = line
         }
     }
 }
 
+/// Custom `NSTextView` providing Darcula active-line background highlight & smart indentation.
 @MainActor
-private enum EditorTheme {
-    static let font = NSFont.monospacedSystemFont(ofSize: 13.5, weight: .regular)
-    static let background = NSColor(calibratedRed: 0.11, green: 0.12, blue: 0.15, alpha: 1.0)
-    static let gutterBackground = NSColor(calibratedRed: 0.09, green: 0.10, blue: 0.13, alpha: 1.0)
-    static let plainText = NSColor(calibratedRed: 0.90, green: 0.92, blue: 0.96, alpha: 1.0)
-    static let keyword = NSColor(calibratedRed: 0.98, green: 0.47, blue: 0.68, alpha: 1.0)
-    static let typeName = NSColor(calibratedRed: 0.45, green: 0.82, blue: 0.98, alpha: 1.0)
-    static let string = NSColor(calibratedRed: 0.99, green: 0.76, blue: 0.45, alpha: 1.0)
-    static let comment = NSColor(calibratedRed: 0.48, green: 0.54, blue: 0.64, alpha: 1.0)
+final class CodeTextView: NSTextView {
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+
+        guard let lm = layoutManager, textContainer != nil else { return }
+        let nsStr = string as NSString
+        let sel = selectedRange()
+        guard sel.length == 0 else { return }
+
+        let lineRect: NSRect
+        if nsStr.length == 0 {
+            lineRect = NSRect(x: 0, y: textContainerInset.height, width: bounds.width, height: 18)
+        } else if sel.location == nsStr.length && nsStr.character(at: nsStr.length - 1) == 10 {
+            let extra = lm.extraLineFragmentRect
+            lineRect = NSRect(
+                x: 0,
+                y: extra.minY + textContainerInset.height,
+                width: bounds.width,
+                height: max(extra.height, 18)
+            )
+        } else {
+            let clamped = min(sel.location, max(0, nsStr.length - 1))
+            let glyphIdx = lm.glyphIndexForCharacter(at: clamped)
+            let frag = lm.lineFragmentRect(forGlyphAt: glyphIdx, effectiveRange: nil)
+            lineRect = NSRect(
+                x: 0,
+                y: frag.minY + textContainerInset.height,
+                width: bounds.width,
+                height: frag.height
+            )
+        }
+
+        IdeTheme.currentLineNSBg.setFill()
+        lineRect.intersection(rect).fill()
+    }
+
+    override func insertTab(_ sender: Any?) {
+        insertText("    ", replacementRange: selectedRange())
+    }
+
+    override func insertNewline(_ sender: Any?) {
+        let nsStr = string as NSString
+        let sel = selectedRange()
+        let lineRange = nsStr.lineRange(for: NSRange(location: sel.location, length: 0))
+        let currentLine = nsStr.substring(with: NSRange(location: lineRange.location, length: sel.location - lineRange.location))
+
+        let leadingSpaces = currentLine.prefix { $0 == " " || $0 == "\t" }
+        let trimmed = currentLine.trimmingCharacters(in: .whitespaces)
+        let extraIndent = (trimmed.hasSuffix("{") || trimmed.hasSuffix("(") || trimmed.hasSuffix("[") || trimmed.hasSuffix(":")) ? "    " : ""
+
+        insertText("\n" + leadingSpaces + extraIndent, replacementRange: sel)
+    }
 }
 
-/// Lightweight AppKit syntax highlighter for instant visual feedback before tree-sitter lands.
+/// Applies UTF-16 `HighlightSpan` tokens computed by Rust `tree-sitter-highlight`.
 @MainActor
-private enum SyntaxStyler {
-    private static let rules: [(NSRegularExpression, NSColor)] = {
-        let patterns: [(String, NSColor)] = [
-            (#"\b(import|struct|class|enum|func|let|var|return|if|else|for|in|guard|try|catch|async|await)\b"#, EditorTheme.keyword),
-            (#"\b(String|Int|UInt64|Bool|Foundation|WorkspaceEngine|Greeter)\b"#, EditorTheme.typeName),
-            (#""[^"\n]*""#, EditorTheme.string),
-            (#"//.*$"#, EditorTheme.comment),
-        ]
-        return patterns.compactMap { pattern, color in
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]) else {
-                return nil
-            }
-            return (regex, color)
-        }
-    }()
-
-    static func apply(to textView: NSTextView) {
+enum TreeSitterStyler {
+    static func apply(spans: [HighlightSpan], to textView: NSTextView) {
         guard let storage = textView.textStorage else { return }
-        let fullRange = NSRange(location: 0, length: storage.length)
-        guard fullRange.length > 0 else { return }
+        let totalLen = storage.length
+        guard totalLen > 0 else { return }
+
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.lineSpacing = 2.0
 
         storage.beginEditing()
         storage.setAttributes(
             [
-                .font: EditorTheme.font,
-                .foregroundColor: EditorTheme.plainText,
+                .font: IdeTheme.editorFont,
+                .foregroundColor: IdeTheme.plainNSText,
+                .paragraphStyle: paragraphStyle,
             ],
-            range: fullRange
+            range: NSRange(location: 0, length: totalLen)
         )
 
-        let source = storage.string
-        for (regex, color) in rules {
-            for match in regex.matches(in: source, options: [], range: fullRange) {
-                storage.addAttribute(.foregroundColor, value: color, range: match.range)
+        for span in spans {
+            let start = Int(span.utf16Start)
+            let len = Int(span.utf16Len)
+            if start >= 0, len > 0, start + len <= totalLen {
+                let range = NSRange(location: start, length: len)
+                storage.addAttribute(.foregroundColor, value: IdeTheme.tokenColor(for: span.kind), range: range)
+                if span.kind == .keyword {
+                    storage.addAttribute(.font, value: IdeTheme.editorBoldFont, range: range)
+                }
             }
         }
         storage.endEditing()
     }
 }
 
-/// Lightweight AppKit line-number gutter synchronized with `NSTextView`.
+/// Synchronized AppKit line-number gutter with active-line emphasis.
 @MainActor
 final class LineNumberGutterView: NSRulerView {
     private weak var editorTextView: NSTextView?
+    var activeLine: Int = 1
 
     init(textView: NSTextView) {
         self.editorTextView = textView
         super.init(scrollView: textView.enclosingScrollView, orientation: .verticalRuler)
         self.clientView = textView
-        self.ruleThickness = 48
+        self.ruleThickness = 50
 
         NotificationCenter.default.addObserver(
             self,
@@ -237,10 +311,10 @@ final class LineNumberGutterView: NSRulerView {
     }
 
     override func drawHashMarksAndLabels(in rect: NSRect) {
-        EditorTheme.gutterBackground.setFill()
+        IdeTheme.gutterNSBg.setFill()
         rect.fill()
 
-        NSColor.white.withAlphaComponent(0.08).setStroke()
+        NSColor(calibratedWhite: 1.0, alpha: 0.06).setStroke()
         let border = NSBezierPath()
         border.move(to: NSPoint(x: bounds.maxX - 0.5, y: bounds.minY))
         border.line(to: NSPoint(x: bounds.maxX - 0.5, y: bounds.maxY))
@@ -258,13 +332,17 @@ final class LineNumberGutterView: NSRulerView {
         let nsString = textView.string as NSString
         let insetY = textView.textContainerInset.height
 
-        let attrs: [NSAttributedString.Key: Any] = [
+        let normalAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular),
-            .foregroundColor: NSColor(calibratedRed: 0.46, green: 0.51, blue: 0.60, alpha: 1.0),
+            .foregroundColor: NSColor(calibratedRed: 0.38, green: 0.40, blue: 0.44, alpha: 1.0),
+        ]
+        let activeAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold),
+            .foregroundColor: NSColor(calibratedRed: 0.82, green: 0.84, blue: 0.88, alpha: 1.0),
         ]
 
         if nsString.length == 0 {
-            drawLineLabel("1", y: insetY - visibleRect.origin.y, attributes: attrs)
+            drawLineLabel("1", y: insetY - visibleRect.origin.y, attributes: activeAttrs)
             return
         }
 
@@ -285,6 +363,7 @@ final class LineNumberGutterView: NSRulerView {
             let lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
             let yPos = lineRect.minY + insetY - visibleRect.origin.y
 
+            let attrs = (lineNumber == activeLine) ? activeAttrs : normalAttrs
             drawLineLabel("\(lineNumber)", y: yPos, attributes: attrs)
 
             lineNumber += 1
@@ -295,6 +374,7 @@ final class LineNumberGutterView: NSRulerView {
             let extraRect = layoutManager.extraLineFragmentRect
             if extraRect.height > 0 {
                 let yPos = extraRect.minY + insetY - visibleRect.origin.y
+                let attrs = (lineNumber == activeLine) ? activeAttrs : normalAttrs
                 drawLineLabel("\(lineNumber)", y: yPos, attributes: attrs)
             }
         }
@@ -303,7 +383,7 @@ final class LineNumberGutterView: NSRulerView {
     private func drawLineLabel(_ text: String, y: CGFloat, attributes: [NSAttributedString.Key: Any]) {
         let label = text as NSString
         let size = label.size(withAttributes: attributes)
-        let point = NSPoint(x: ruleThickness - size.width - 10, y: y + 1)
+        let point = NSPoint(x: ruleThickness - size.width - 11, y: y + 1)
         label.draw(at: point, withAttributes: attributes)
     }
 }

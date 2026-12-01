@@ -1,14 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="286" height="58" viewBox="0 0 286 58" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" width="296" height="58" viewBox="0 0 296 58" fill="none">
   <defs>
-    <linearGradient id="appleBg" x1="0" y1="0" x2="286" y2="58" gradientUnits="userSpaceOnUse">
+    <linearGradient id="appleBg" x1="0" y1="0" x2="296" y2="58" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#2563EB"/>
-      <stop offset="100%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#3574F0"/>
     </linearGradient>
   </defs>
-  <rect x="1" y="1" width="284" height="56" rx="12" fill="url(#appleBg)" stroke="#93C5FD" stroke-opacity="0.45" stroke-width="1.2"/>
+  <rect x="1" y="1" width="294" height="56" rx="12" fill="url(#appleBg)" stroke="#93C5FD" stroke-opacity="0.45" stroke-width="1.2"/>
   <g transform="translate(18, 13)" fill="#FFFFFF">
     <path d="M20.6 17.1c0-3.2 2.6-4.7 2.7-4.8-1.5-2.2-3.8-2.5-4.6-2.5-1.9-.2-3.8 1.1-4.8 1.1-1 0-2.5-1.1-4.1-1.1-2.1 0-4.1 1.2-5.2 3.1-2.2 3.8-.6 9.5 1.6 12.6 1.1 1.5 2.3 3.2 4 3.1 1.6-.1 2.2-1 4.1-1 1.9 0 2.5 1 4.2 1 1.7 0 2.8-1.5 3.9-3.1 1.2-1.8 1.7-3.5 1.8-3.6-.1 0-3.6-1.4-3.6-4.8zM17.4 7.8c.9-1.1 1.5-2.6 1.3-4.1-1.3.1-2.8.9-3.7 1.9-.8.9-1.5 2.5-1.3 3.9 1.4.1 2.8-.6 3.7-1.7z"/>
   </g>
   <text x="56" y="25" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700">Download for macOS</text>
-  <text x="56" y="43" fill="#DBEAFE" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.2" font-weight="500">Apple Silicon (M1–M4 • arm64)</text>
+  <text x="56" y="43" fill="#DBEAFE" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.2" font-weight="500">Apple Silicon (M1–M6+ • arm64)</text>
 </svg>

@@ -3,14 +3,16 @@ import SwiftUI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var ideState: IdeState?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        NSApp.appearance = NSAppearance(named: .darkAqua)
 
         if let exportDir = Self.screenshotExportDirectory() {
-            NSApp.appearance = NSAppearance(named: .darkAqua)
             NSApp.activate()
             Task { @MainActor in
-                await ScreenshotExporter.captureAndExit(outputDirectory: exportDir)
+                await ScreenshotExporter.captureAndExit(outputDirectory: exportDir, state: self.ideState)
             }
             return
         }
@@ -36,29 +38,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct LetCodenceApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var viewModel = EditorViewModel()
+    @State private var state = IdeState()
 
     var body: some Scene {
         WindowGroup("LetCodence") {
-            WorkspaceView(viewModel: viewModel)
+            WorkspaceView(state: state)
+                .onAppear {
+                    appDelegate.ideState = state
+                }
         }
-        .defaultSize(width: 1080, height: 680)
+        .defaultSize(width: 1260, height: 780)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Reset Starter Sample") {
-                    viewModel.loadStarterTemplate()
+                Button("New File…") {
+                    state.promptNewFile()
                 }
-                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .keyboardShortcut("n", modifiers: [.command])
 
-                Button("Clear Editor Buffer") {
-                    viewModel.clearBuffer()
+                Button("Open Project Folder…") {
+                    state.openFolderDialog()
                 }
-                .keyboardShortcut("k", modifiers: [.command, .shift])
+                .keyboardShortcut("o", modifiers: [.command])
+            }
+
+            CommandGroup(replacing: .saveItem) {
+                Button("Save") {
+                    state.saveActiveTab()
+                }
+                .keyboardShortcut("s", modifiers: [.command])
+
+                Button("Close Tab") {
+                    if let activeID = state.activeTab?.id {
+                        state.closeTab(activeID)
+                    }
+                }
+                .keyboardShortcut("w", modifiers: [.command])
+            }
+
+            CommandMenu("Navigate") {
+                Button("Go to File…") {
+                    state.presentGoToFile()
+                }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+
+                Button("Find in Files…") {
+                    state.presentFindInFiles()
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("Project Tool Window") {
+                    state.activeLeftTool = (state.activeLeftTool == .project) ? nil : .project
+                }
+                .keyboardShortcut("1", modifiers: [.command])
+
+                Button("Structure Tool Window") {
+                    state.activeLeftTool = (state.activeLeftTool == .structure) ? nil : .structure
+                }
+                .keyboardShortcut("7", modifiers: [.command])
+
+                Button("Terminal Tool Window") {
+                    state.activeBottomTool = (state.activeBottomTool == .terminal) ? nil : .terminal
+                }
+                .keyboardShortcut("4", modifiers: [.command])
+            }
+
+            CommandMenu("Build") {
+                Button("Run Selected Task") {
+                    state.executeCommand(state.selectedRunCommand)
+                }
+                .keyboardShortcut("r", modifiers: [.control])
             }
         }
 
         Settings {
-            AiSettingsView(viewModel: viewModel)
+            AiSettingsView(state: state)
         }
     }
 }
