@@ -6,43 +6,44 @@ import Observation
 @Observable
 final class EditorViewModel {
     static let starterSample = """
-    // Merhaba Dünya! LetCodence IDE'ye hoş geldiniz.
-    // Bu metin tamponu Rust tarafında `ropey::Rope` ile O(log N) karmaşıklıkta yönetiliyor.
+    // Welcome to LetCodence — Native macOS IDE powered by Rust & Swift 6.
+    // Every keystroke syncs incrementally to `ropey::Rope` in O(log N) time.
 
     import Foundation
 
-    struct Greeter {
-        let ideName = "LetCodence"
+    struct WorkspaceEngine {
+        let name = "LetCodence"
+        let minimumOS = "macOS 14.0 Sonoma"
 
-        func greet(developer: String) -> String {
-            "Merhaba \\(developer)! \\(ideName) Rust + Swift 6 üzerinde çalışıyor 🚀"
+        func banner(for architecture: String) -> String {
+            "Running \\(name) natively on \\(architecture) with zero JVM overhead 🚀"
         }
     }
 
-    let greeter = Greeter()
-    print(greeter.greet(developer: "macOS Geliştiricisi"))
+    let engine = WorkspaceEngine()
+    print(engine.banner(for: "Apple Silicon & Intel"))
     """
 
     private let engine: EditorEngine
 
-    // Rust `EditorEngine` üzerinden okunan gerçek zamanlı metrikler
+    // Real-time metrics read directly from the Rust `EditorEngine`
     private(set) var lineCount: UInt64 = 1
     private(set) var charCount: UInt64 = 0
     private(set) var byteCount: UInt64 = 0
     private(set) var utf16Count: UInt64 = 0
     private(set) var engineVersion: String
 
-    // İmleç konumu
+    // Cursor coordinates
     var cursorLine: Int = 1
     var cursorColumn: Int = 1
 
-    // Programatik sıfırlama / dosya yükleme durumları için revizyon sayacı
+    // Revision counter for programmatic resets / file loads
     private(set) var programmaticText: String
     private(set) var programmaticRevision: Int = 0
 
-    private(set) var statusMessage: String = "Hazır"
+    private(set) var statusMessage: String = "Ready"
 
-    // BYOK AI Ayarları (OpenAI-uyumlu & yerel Ollama)
+    // BYOK AI Configuration (OpenAI-compatible & Local Ollama)
     var selectedProvider: AiProviderKind = .ollama
     var aiBaseUrl: String = "http://localhost:11434/v1"
     var aiModel: String = "qwen2.5-coder:7b"
@@ -61,7 +62,7 @@ final class EditorViewModel {
         self.utf16Count = initialStats.utf16Count
     }
 
-    /// AppKit `NSTextView` üzerindeki artımlı UTF-16 düzenlemelerini doğrudan Rust `Rope` motoruna iletir.
+    /// Forwards incremental AppKit `NSTextView` UTF-16 edits directly to the Rust `Rope` buffer.
     @discardableResult
     func applyIncrementalEdit(range: NSRange, replacement: String) -> Bool {
         guard range.location != NSNotFound, range.location >= 0, range.length >= 0 else {
@@ -75,32 +76,32 @@ final class EditorViewModel {
                 replacement: replacement
             )
             applyStats(stats)
-            statusMessage = "Senkronize (Rope O(log N))"
+            statusMessage = "Synced (Rope O(log N))"
             return true
         } catch {
-            statusMessage = "Yeniden senkronize ediliyor..."
+            statusMessage = "Reconciling buffer..."
             return false
         }
     }
 
-    /// Gerekli durumlarda tam metni Rust tamponuyla eşitler (ör. harici servis değişiklikleri).
+    /// Self-heals the Rust buffer if an external AppKit text service mutates storage directly.
     func reconcileIfNeeded(currentEditorString: String) {
         guard currentEditorString.utf16.count != Int(utf16Count) else { return }
         do {
             let stats = try engine.setText(text: currentEditorString)
             applyStats(stats)
-            statusMessage = "Tampon eşitlendi"
+            statusMessage = "Buffer reconciled"
         } catch {
-            statusMessage = "Hata: \(error.localizedDescription)"
+            statusMessage = "Error: \(error.localizedDescription)"
         }
     }
 
     func loadStarterTemplate() {
-        replaceEntireDocument(with: Self.starterSample, message: "Örnek kod yüklendi")
+        replaceEntireDocument(with: Self.starterSample, message: "Starter template loaded")
     }
 
     func clearBuffer() {
-        replaceEntireDocument(with: "", message: "Tampon temizlendi")
+        replaceEntireDocument(with: "", message: "Buffer cleared")
     }
 
     private func replaceEntireDocument(with newText: String, message: String) {
@@ -113,12 +114,11 @@ final class EditorViewModel {
             cursorColumn = 1
             statusMessage = message
         } catch {
-            statusMessage = "Hata: \(error.localizedDescription)"
+            statusMessage = "Error: \(error.localizedDescription)"
         }
     }
 
     private func applyStats(_ stats: DocumentStats) {
-        // Satır sayısını doğrudan Rust motorunun istatistik çıktısından günceller
         lineCount = stats.lineCount
         charCount = stats.charCount
         byteCount = stats.byteCount

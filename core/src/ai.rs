@@ -2,16 +2,16 @@ use std::time::Duration;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
-/// BYOK (Bring Your Own Key) mimarisinde desteklenen sağlayıcı türleri.
+/// Supported provider kinds in the BYOK (Bring Your Own Key) AI layer.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum AiProviderKind {
-    /// OpenAI, OpenRouter, Groq, DeepSeek vb. `/v1/chat/completions` uyumlu uç noktalar.
+    /// OpenAI, OpenRouter, Groq, DeepSeek, or any `/v1/chat/completions` compatible endpoint.
     OpenAiCompatible,
-    /// Yerel çalışan Ollama sunucusu (varsayılan: `http://localhost:11434/v1`).
+    /// Local Ollama server (default: `http://localhost:11434/v1`).
     Ollama,
 }
 
-/// İstemci yapılandırması (API anahtarı cihazda/Keychain'de tutulup çalışma anında iletilir).
+/// Runtime client configuration (API keys remain local/Keychain-managed by the user).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct AiProviderConfig {
     pub provider: AiProviderKind,
@@ -36,16 +36,16 @@ pub struct ChatMessage {
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum AiError {
-    #[error("Bu sağlayıcı için API anahtarı (BYOK) gereklidir")]
+    #[error("An API key (BYOK) is required for this provider")]
     MissingApiKey,
 
-    #[error("Ağ hatası: {message}")]
+    #[error("Network error: {message}")]
     NetworkError { message: String },
 
-    #[error("Sağlayıcı HTTP {status} hatası döndürdü: {body}")]
+    #[error("Provider returned HTTP {status}: {body}")]
     ApiError { status: u16, body: String },
 
-    #[error("Geçersiz yanıt formatı: {message}")]
+    #[error("Invalid response payload: {message}")]
     InvalidResponse { message: String },
 }
 
@@ -66,7 +66,7 @@ struct OpenAiChoice {
     message: ChatMessage,
 }
 
-/// BYOK AI istemcisi. Hem yerel Ollama hem de OpenAI uyumlu bulut uç noktalarıyla konuşur.
+/// Asynchronous BYOK AI client supporting both local Ollama and OpenAI-compatible endpoints.
 #[derive(uniffi::Object)]
 pub struct AiClient {
     config: AiProviderConfig,
@@ -98,7 +98,7 @@ impl AiClient {
         Ok(Self { config, http })
     }
 
-    /// Asenkron sohbet tamamlama isteği gönderir (Swift tarafında `async throws -> String` olarak görünür).
+    /// Sends an async chat completion request (exposed to Swift as `async throws -> String`).
     pub async fn complete(&self, messages: Vec<ChatMessage>) -> Result<String, AiError> {
         let base = self.config.base_url.trim_end_matches('/');
         let endpoint = if base.ends_with("/chat/completions") {
@@ -146,7 +146,7 @@ impl AiClient {
             .next()
             .map(|c| c.message.content)
             .ok_or_else(|| AiError::InvalidResponse {
-                message: "Yanıt içinde `choices` alanı boş döndü".into(),
+                message: "Response `choices` array was empty".into(),
             })
     }
 }

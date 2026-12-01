@@ -3,23 +3,34 @@ import SwiftUI
 
 struct WorkspaceView: View {
     @Bindable var viewModel: EditorViewModel
-    @State private var selectedFile: String? = "Scratchpad.swift"
+    @State private var selectedItem: String? = "Scratchpad.swift"
 
-    private let workspaceFiles = [
-        "Scratchpad.swift",
-        "letcodence-core (Rust)",
-        "BYOK AI Katmanı",
+    private let explorerFiles: [(name: String, icon: String)] = [
+        ("Scratchpad.swift", "swift"),
+        ("lib.rs", "gearshape.2"),
+        ("ai.rs", "sparkles"),
+        ("Package.swift", "shippingbox"),
     ]
 
     var body: some View {
         NavigationSplitView {
-            List(workspaceFiles, id: \.self, selection: $selectedFile) { item in
-                Label(
-                    item,
-                    systemImage: item.hasSuffix(".swift") ? "swift" : "cpu"
-                )
+            List(selection: $selectedItem) {
+                Section("EXPLORER") {
+                    ForEach(explorerFiles, id: \.name) { file in
+                        Label(file.name, systemImage: file.icon)
+                            .tag(file.name)
+                    }
+                }
+
+                Section("CORE TELEMETRY") {
+                    LabeledContent("Buffer", value: "ropey::Rope")
+                    LabeledContent("Bridge", value: "UniFFI 0.28")
+                    LabeledContent("Lines", value: "\(viewModel.lineCount)")
+                    LabeledContent("UTF-8", value: "\(viewModel.byteCount) B")
+                }
+                .font(.system(size: 11.5))
             }
-            .navigationSplitViewColumnWidth(min: 180, ideal: 220, max: 280)
+            .navigationSplitViewColumnWidth(min: 200, ideal: 235, max: 290)
             .listStyle(.sidebar)
         } detail: {
             VStack(spacing: 0) {
@@ -32,22 +43,36 @@ struct WorkspaceView: View {
                 Divider()
                 StatusBarView(viewModel: viewModel)
             }
+            .toolbarBackground(.visible, for: .windowToolbar)
         }
+        .navigationTitle("Scratchpad.swift")
         .toolbar {
+            ToolbarItem(placement: .status) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(.green)
+                        .frame(width: 7, height: 7)
+                    Text("Rust Rope • \(viewModel.lineCount) lines")
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3)
+            }
+
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
                     viewModel.loadStarterTemplate()
                 } label: {
-                    Label("Örnek Kod", systemImage: "doc.text")
+                    Label("Starter Sample", systemImage: "doc.text")
                 }
-                .help("Başlangıç Merhaba Dünya kodunu yükle")
+                .help("Reset buffer to starter Swift sample")
 
                 Button {
                     viewModel.clearBuffer()
                 } label: {
-                    Label("Temizle", systemImage: "trash")
+                    Label("Clear", systemImage: "trash")
                 }
-                .help("Metin tamponunu sıfırla")
+                .help("Clear editor text buffer")
             }
         }
     }
@@ -62,6 +87,9 @@ private struct EditorHeaderBar: View {
                 .foregroundStyle(.orange)
             Text("Scratchpad.swift")
                 .font(.system(size: 12.5, weight: .semibold))
+            Text("• macOS Native")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
 
             Spacer()
 
@@ -69,7 +97,7 @@ private struct EditorHeaderBar: View {
                 Circle()
                     .fill(.green)
                     .frame(width: 7, height: 7)
-                Text("Rust Rope Satır Sayısı: \(viewModel.lineCount)")
+                Text("Rust Rope Lines: \(viewModel.lineCount)")
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
                     .foregroundStyle(.primary)
             }
@@ -88,7 +116,7 @@ private struct StatusBarView: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            Label(viewModel.engineVersion, systemImage: "gearshape.2.fill")
+            Label(viewModel.engineVersion, systemImage: "cpu")
                 .foregroundStyle(.secondary)
 
             Text(viewModel.statusMessage)
@@ -96,11 +124,11 @@ private struct StatusBarView: View {
 
             Spacer()
 
-            Text("Konum \(viewModel.cursorLine):\(viewModel.cursorColumn)")
-            Text("Satır: \(viewModel.lineCount)")
+            Text("Ln \(viewModel.cursorLine), Col \(viewModel.cursorColumn)")
+            Text("Lines: \(viewModel.lineCount)")
                 .fontWeight(.semibold)
                 .foregroundStyle(.primary)
-            Text("Karakter: \(viewModel.charCount)")
+            Text("Chars: \(viewModel.charCount)")
             Text("\(viewModel.byteCount) B")
             Text("UTF-8")
         }
@@ -116,10 +144,10 @@ struct AiSettingsView: View {
 
     var body: some View {
         Form {
-            Section("BYOK (Bring Your Own Key) Sağlayıcı Ayarları") {
-                Picker("Sağlayıcı Türü", selection: $viewModel.selectedProvider) {
-                    Text("Yerel Ollama").tag(AiProviderKind.ollama)
-                    Text("OpenAI Uyumlu API").tag(AiProviderKind.openAiCompatible)
+            Section("BYOK (Bring Your Own Key) AI Provider") {
+                Picker("Provider", selection: $viewModel.selectedProvider) {
+                    Text("Local Ollama").tag(AiProviderKind.ollama)
+                    Text("OpenAI-Compatible API").tag(AiProviderKind.openAiCompatible)
                 }
                 .onChange(of: viewModel.selectedProvider) { _, newValue in
                     if newValue == .ollama {
@@ -132,12 +160,21 @@ struct AiSettingsView: View {
                 }
 
                 TextField("Base URL", text: $viewModel.aiBaseUrl)
-                TextField("Model Adı", text: $viewModel.aiModel)
-                SecureField("API Anahtarı (Ollama için opsiyonel)", text: $viewModel.aiApiKey)
+                TextField("Model Name", text: $viewModel.aiModel)
+                SecureField("API Key (optional for Ollama)", text: $viewModel.aiApiKey)
+            }
+
+            Section {
+                Label(
+                    "Keys remain strictly on your Mac — routed directly via Rust reqwest + tokio.",
+                    systemImage: "lock.shield"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480, height: 240)
+        .frame(width: 500, height: 260)
         .padding()
     }
 }

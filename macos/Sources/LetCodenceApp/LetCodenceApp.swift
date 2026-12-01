@@ -4,13 +4,32 @@ import SwiftUI
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // `swift run` ile terminalden başlatıldığında klavye odağını ve menü çubuğunu etkinleştirir
         NSApp.setActivationPolicy(.regular)
+
+        if let exportDir = Self.screenshotExportDirectory() {
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+            NSApp.activate()
+            Task { @MainActor in
+                await ScreenshotExporter.captureAndExit(outputDirectory: exportDir)
+            }
+            return
+        }
+
         NSApp.activate()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    private static func screenshotExportDirectory() -> String? {
+        let args = CommandLine.arguments
+        guard let flagIdx = args.firstIndex(of: "--export-screenshots"),
+              flagIdx + 1 < args.count
+        else {
+            return nil
+        }
+        return args[flagIdx + 1]
     }
 }
 
@@ -23,15 +42,15 @@ struct LetCodenceApp: App {
         WindowGroup("LetCodence") {
             WorkspaceView(viewModel: viewModel)
         }
-        .defaultSize(width: 1040, height: 680)
+        .defaultSize(width: 1080, height: 680)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Örnek Kodu Sıfırla") {
+                Button("Reset Starter Sample") {
                     viewModel.loadStarterTemplate()
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
 
-                Button("Editörü Temizle") {
+                Button("Clear Editor Buffer") {
                     viewModel.clearBuffer()
                 }
                 .keyboardShortcut("k", modifiers: [.command, .shift])

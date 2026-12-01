@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Yüksek performanslı AppKit `NSTextView` + satır numarası cetvelini SwiftUI içine gömen köprü.
+/// Bridges a high-performance AppKit `NSTextView` + line-number ruler into SwiftUI.
 struct NativeCodeEditorView: NSViewRepresentable {
     var viewModel: EditorViewModel
 
@@ -10,46 +10,49 @@ struct NativeCodeEditorView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSScrollView()
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 820, height: 600))
         scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
+        scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = NSColor.textBackgroundColor
+        scrollView.backgroundColor = EditorTheme.background
 
-        let contentSize = scrollView.contentSize
+        // Explicit TextKit 1 stack for deterministic, synchronous glyph layout & gutter sync
         let textStorage = NSTextStorage()
         let layoutManager = NSLayoutManager()
         textStorage.addLayoutManager(layoutManager)
 
         let textContainer = NSTextContainer(
-            containerSize: NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+            containerSize: NSSize(width: 820, height: CGFloat.greatestFiniteMagnitude)
         )
-        textContainer.widthTracksTextView = false
+        textContainer.widthTracksTextView = true
         layoutManager.addTextContainer(textContainer)
 
         let textView = NSTextView(
-            frame: NSRect(origin: .zero, size: contentSize),
+            frame: NSRect(x: 0, y: 0, width: 820, height: 600),
             textContainer: textContainer
         )
-        textView.minSize = NSSize(width: 0, height: contentSize.height)
+        textView.minSize = NSSize(width: 0, height: 0)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = true
-        textView.autoresizingMask = [.width, .height]
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
 
-        // Kod editörü için tipografi ve metin davranışları
-        textView.font = NSFont.monospacedSystemFont(ofSize: 13.5, weight: .regular)
-        textView.textColor = NSColor.textColor
-        textView.backgroundColor = NSColor.textBackgroundColor
-        textView.insertionPointColor = NSColor.controlAccentColor
-        textView.textContainerInset = NSSize(width: 8, height: 12)
+        // Code-editor typography & colors
+        textView.font = EditorTheme.font
+        textView.textColor = EditorTheme.plainText
+        textView.backgroundColor = EditorTheme.background
+        textView.insertionPointColor = NSColor.systemBlue
+        textView.selectedTextAttributes = [
+            .backgroundColor: NSColor.selectedContentBackgroundColor.withAlphaComponent(0.45)
+        ]
+        textView.textContainerInset = NSSize(width: 12, height: 14)
         textView.isRichText = false
         textView.importsGraphics = false
         textView.allowsUndo = true
         textView.usesFindBar = true
 
-        // Akıllı tırnak/tire ve otomatik düzeltmeleri kod yazımı için kapat
+        // Disable prose substitutions for source code editing
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
@@ -57,16 +60,19 @@ struct NativeCodeEditorView: NSViewRepresentable {
         textView.isContinuousSpellCheckingEnabled = false
 
         textView.string = viewModel.programmaticText
+        SyntaxStyler.apply(to: textView)
+        layoutManager.ensureLayout(for: textContainer)
         textView.delegate = context.coordinator
 
         scrollView.documentView = textView
 
-        // Sol kenar satır numarası cetveli (AppKit NSRulerView)
+        // Native AppKit vertical line-number gutter
         let gutter = LineNumberGutterView(textView: textView)
         scrollView.verticalRulerView = gutter
         scrollView.hasVerticalRuler = true
         scrollView.rulersVisible = true
 
+        context.coordinator.textStorage = textStorage
         context.coordinator.textView = textView
         context.coordinator.gutterView = gutter
         context.coordinator.lastProgrammaticRevision = viewModel.programmaticRevision
@@ -82,6 +88,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         {
             context.coordinator.isApplyingProgrammaticUpdate = true
             textView.string = viewModel.programmaticText
+            SyntaxStyler.apply(to: textView)
             textView.setSelectedRange(NSRange(location: 0, length: 0))
             context.coordinator.isApplyingProgrammaticUpdate = false
             context.coordinator.lastProgrammaticRevision = viewModel.programmaticRevision
@@ -92,6 +99,8 @@ struct NativeCodeEditorView: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var viewModel: EditorViewModel
+        // Strongly retain NSTextStorage (NSLayoutManager holds an unowned/weak reference to it)
+        var textStorage: NSTextStorage?
         weak var textView: NSTextView?
         weak var gutterView: LineNumberGutterView?
         var lastProgrammaticRevision: Int = 0
@@ -116,6 +125,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard !isApplyingProgrammaticUpdate, let textView else { return }
             viewModel.reconcileIfNeeded(currentEditorString: textView.string)
+            SyntaxStyler.apply(to: textView)
             updateCursorPosition(in: textView)
             gutterView?.needsDisplay = true
         }
@@ -144,7 +154,61 @@ struct NativeCodeEditorView: NSViewRepresentable {
     }
 }
 
-/// AppKit tabanlı hafif ve hızlı satır numarası cetveli.
+@MainActor
+private enum EditorTheme {
+    static let font = NSFont.monospacedSystemFont(ofSize: 13.5, weight: .regular)
+    static let background = NSColor(calibratedRed: 0.11, green: 0.12, blue: 0.15, alpha: 1.0)
+    static let gutterBackground = NSColor(calibratedRed: 0.09, green: 0.10, blue: 0.13, alpha: 1.0)
+    static let plainText = NSColor(calibratedRed: 0.90, green: 0.92, blue: 0.96, alpha: 1.0)
+    static let keyword = NSColor(calibratedRed: 0.98, green: 0.47, blue: 0.68, alpha: 1.0)
+    static let typeName = NSColor(calibratedRed: 0.45, green: 0.82, blue: 0.98, alpha: 1.0)
+    static let string = NSColor(calibratedRed: 0.99, green: 0.76, blue: 0.45, alpha: 1.0)
+    static let comment = NSColor(calibratedRed: 0.48, green: 0.54, blue: 0.64, alpha: 1.0)
+}
+
+/// Lightweight AppKit syntax highlighter for instant visual feedback before tree-sitter lands.
+@MainActor
+private enum SyntaxStyler {
+    private static let rules: [(NSRegularExpression, NSColor)] = {
+        let patterns: [(String, NSColor)] = [
+            (#"\b(import|struct|class|enum|func|let|var|return|if|else|for|in|guard|try|catch|async|await)\b"#, EditorTheme.keyword),
+            (#"\b(String|Int|UInt64|Bool|Foundation|WorkspaceEngine|Greeter)\b"#, EditorTheme.typeName),
+            (#""[^"\n]*""#, EditorTheme.string),
+            (#"//.*$"#, EditorTheme.comment),
+        ]
+        return patterns.compactMap { pattern, color in
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]) else {
+                return nil
+            }
+            return (regex, color)
+        }
+    }()
+
+    static func apply(to textView: NSTextView) {
+        guard let storage = textView.textStorage else { return }
+        let fullRange = NSRange(location: 0, length: storage.length)
+        guard fullRange.length > 0 else { return }
+
+        storage.beginEditing()
+        storage.setAttributes(
+            [
+                .font: EditorTheme.font,
+                .foregroundColor: EditorTheme.plainText,
+            ],
+            range: fullRange
+        )
+
+        let source = storage.string
+        for (regex, color) in rules {
+            for match in regex.matches(in: source, options: [], range: fullRange) {
+                storage.addAttribute(.foregroundColor, value: color, range: match.range)
+            }
+        }
+        storage.endEditing()
+    }
+}
+
+/// Lightweight AppKit line-number gutter synchronized with `NSTextView`.
 @MainActor
 final class LineNumberGutterView: NSRulerView {
     private weak var editorTextView: NSTextView?
@@ -153,7 +217,7 @@ final class LineNumberGutterView: NSRulerView {
         self.editorTextView = textView
         super.init(scrollView: textView.enclosingScrollView, orientation: .verticalRuler)
         self.clientView = textView
-        self.ruleThickness = 44
+        self.ruleThickness = 48
 
         NotificationCenter.default.addObserver(
             self,
@@ -165,7 +229,7 @@ final class LineNumberGutterView: NSRulerView {
 
     @available(*, unavailable)
     required init(coder: NSCoder) {
-        fatalError("init(coder:) kullanılmıyor")
+        fatalError("init(coder:) is not supported")
     }
 
     @objc private func boundsDidChange(_ notification: Notification) {
@@ -173,10 +237,10 @@ final class LineNumberGutterView: NSRulerView {
     }
 
     override func drawHashMarksAndLabels(in rect: NSRect) {
-        NSColor.windowBackgroundColor.setFill()
+        EditorTheme.gutterBackground.setFill()
         rect.fill()
 
-        NSColor.separatorColor.setStroke()
+        NSColor.white.withAlphaComponent(0.08).setStroke()
         let border = NSBezierPath()
         border.move(to: NSPoint(x: bounds.maxX - 0.5, y: bounds.minY))
         border.line(to: NSPoint(x: bounds.maxX - 0.5, y: bounds.maxY))
@@ -196,7 +260,7 @@ final class LineNumberGutterView: NSRulerView {
 
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular),
-            .foregroundColor: NSColor.secondaryLabelColor,
+            .foregroundColor: NSColor(calibratedRed: 0.46, green: 0.51, blue: 0.60, alpha: 1.0),
         ]
 
         if nsString.length == 0 {
@@ -204,7 +268,6 @@ final class LineNumberGutterView: NSRulerView {
             return
         }
 
-        // Görünür alandan önceki satır sayısını hesapla
         var lineNumber = 1
         if charRange.location > 0 {
             let prefix = nsString.substring(to: charRange.location)
@@ -228,7 +291,6 @@ final class LineNumberGutterView: NSRulerView {
             index = NSMaxRange(lineRange)
         }
 
-        // Metin '\n' ile bitiyorsa son boş satır numarasını da çiz
         if nsString.length > 0, nsString.character(at: nsString.length - 1) == 10 {
             let extraRect = layoutManager.extraLineFragmentRect
             if extraRect.height > 0 {
@@ -241,7 +303,7 @@ final class LineNumberGutterView: NSRulerView {
     private func drawLineLabel(_ text: String, y: CGFloat, attributes: [NSAttributedString.Key: Any]) {
         let label = text as NSString
         let size = label.size(withAttributes: attributes)
-        let point = NSPoint(x: ruleThickness - size.width - 8, y: y + 1)
+        let point = NSPoint(x: ruleThickness - size.width - 10, y: y + 1)
         label.draw(at: point, withAttributes: attributes)
     }
 }

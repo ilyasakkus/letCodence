@@ -17,17 +17,17 @@ UNIVERSAL_DIR="$BUILD_TEMP_DIR/universal"
 XCFRAMEWORK_OUT="$MACOS_DIR/Frameworks/letcodence_coreFFI.xcframework"
 SWIFT_BINDINGS_DIR="$MACOS_DIR/Sources/LetCodenceCore"
 
-# Minimum hedef macOS 14.0 (Sonoma) — linker sürüm uyarılarını önler
+# Match minimum deployment target macOS 14.0 (Sonoma)
 export MACOSX_DEPLOYMENT_TARGET="14.0"
-# Xcode veya GUI ortamlarından çalıştırıldığında ~/.cargo/bin dizinini PATH'e ekle
+# Ensure ~/.cargo/bin is available when invoked from Xcode or GUI shells
 export PATH="$HOME/.cargo/bin:$PATH"
 
 if ! command -v cargo >/dev/null 2>&1; then
-    echo "Hata: 'cargo' bulunamadı. Lütfen https://rustup.rs adresinden Rust kurulumunu tamamlayın." >&2
+    echo "Error: 'cargo' not found. Please install Rust via https://rustup.rs" >&2
     exit 1
 fi
 
-echo "==> [1/6] Derleme dizinleri hazırlanıyor..."
+echo "==> [1/6] Preparing build directories..."
 rm -rf "$BUILD_TEMP_DIR"
 mkdir -p "$GEN_DIR" "$HEADERS_DIR" "$UNIVERSAL_DIR" "$MACOS_DIR/Frameworks" "$SWIFT_BINDINGS_DIR"
 
@@ -40,23 +40,23 @@ if [[ "${1:-}" == "--host-only" ]]; then
     else
         TARGETS=("x86_64-apple-darwin")
     fi
-    echo "    Bilgi: --host-only modu aktif (${TARGETS[0]})."
+    echo "    Info: --host-only mode enabled (${TARGETS[0]})."
 fi
 
 if command -v rustup >/dev/null 2>&1; then
     INSTALLED_TARGETS="$(rustup target list --installed)"
     for TARGET in "${TARGETS[@]}"; do
         if ! grep -qx "$TARGET" <<<"$INSTALLED_TARGETS"; then
-            echo "==> Eksik Rust hedefi kuruluyor: $TARGET"
+            echo "==> Installing missing Rust target: $TARGET"
             rustup target add "$TARGET"
         fi
     done
 fi
 
-echo "==> [2/6] letcodence-core derleniyor (Release, macOS $MACOSX_DEPLOYMENT_TARGET)..."
+echo "==> [2/6] Building letcodence-core (Release, macOS $MACOSX_DEPLOYMENT_TARGET)..."
 STATIC_LIBS=()
 for TARGET in "${TARGETS[@]}"; do
-    echo "    -> Hedef: $TARGET"
+    echo "    -> Target: $TARGET"
     cargo build \
         --manifest-path "$CORE_DIR/Cargo.toml" \
         --lib \
@@ -65,24 +65,27 @@ for TARGET in "${TARGETS[@]}"; do
     STATIC_LIBS+=("$CORE_DIR/target/$TARGET/release/libletcodence_core.a")
 done
 
-echo "==> [3/6] lipo ile statik kütüphane birleştiriliyor..."
+echo "==> [3/6] Creating universal static archive via lipo..."
 UNIVERSAL_LIB="$UNIVERSAL_DIR/libletcodence_core.a"
 lipo -create "${STATIC_LIBS[@]}" -output "$UNIVERSAL_LIB"
 lipo -info "$UNIVERSAL_LIB"
 
-echo "==> [4/6] UniFFI üzerinden Swift bağlamaları (letcodence_core.swift) üretiliyor..."
+echo "==> [4/6] Generating Swift bindings (letcodence_core.swift) via UniFFI..."
 PRIMARY_DYLIB="$CORE_DIR/target/${TARGETS[0]}/release/libletcodence_core.dylib"
-cargo run \
-    --manifest-path "$CORE_DIR/Cargo.toml" \
-    --bin uniffi-bindgen -- \
-    generate \
-    --library "$PRIMARY_DYLIB" \
-    --language swift \
-    --out-dir "$GEN_DIR"
+(
+    cd "$CORE_DIR"
+    cargo run \
+        --bin uniffi-bindgen -- \
+        generate \
+        --library "$PRIMARY_DYLIB" \
+        --language swift \
+        --no-format \
+        --out-dir "$GEN_DIR"
+)
 
-echo "==> [5/6] Clang modulemap ve XCFramework oluşturuluyor..."
+echo "==> [5/6] Packaging Clang modulemap and XCFramework..."
 cp "$GEN_DIR/letcodence_coreFFI.h" "$HEADERS_DIR/letcodence_coreFFI.h"
-# Xcode / SwiftPM C modül keşfi için dosya adı `module.modulemap` olmalıdır
+# SwiftPM / Clang C module discovery requires `module.modulemap`
 cp "$GEN_DIR/letcodence_coreFFI.modulemap" "$HEADERS_DIR/module.modulemap"
 
 rm -rf "$XCFRAMEWORK_OUT"
@@ -91,10 +94,10 @@ xcodebuild -create-xcframework \
     -headers "$HEADERS_DIR" \
     -output "$XCFRAMEWORK_OUT"
 
-echo "==> [6/6] Swift binding dosyası macOS projesine kopyalanıyor..."
+echo "==> [6/6] Copying generated Swift bindings into macOS package..."
 cp "$GEN_DIR/letcodence_core.swift" "$SWIFT_BINDINGS_DIR/letcodence_core.swift"
 
 echo ""
-echo "Basarili! Uretilen dosyalar:"
+echo "Done! Generated artifacts:"
 echo "  - XCFramework : $XCFRAMEWORK_OUT"
 echo "  - Swift FFI   : $SWIFT_BINDINGS_DIR/letcodence_core.swift"
