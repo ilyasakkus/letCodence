@@ -15,11 +15,11 @@ Designed in the spirit of JetBrains IntelliJ IDEA's Islands Dark workflow—with
 
 <br />
 
-<a href="../../releases/latest/download/LetCodence-macos-arm64.dmg">
+<a href="https://github.com/ilyasakkus/letCodence/releases/latest/download/LetCodence-macos-arm64.dmg">
   <img src="docs/assets/download-apple-silicon.svg" alt="Download for macOS Apple Silicon (M1–M6+ arm64)" height="56" />
 </a>
 &nbsp;&nbsp;
-<a href="../../releases/latest/download/LetCodence-macos-x86_64.dmg">
+<a href="https://github.com/ilyasakkus/letCodence/releases/latest/download/LetCodence-macos-x86_64.dmg">
   <img src="docs/assets/download-intel.svg" alt="Download for macOS Intel (x86_64)" height="56" />
 </a>
 
@@ -167,7 +167,7 @@ LetCodence/
 ### 1. Build the Rust Core & Universal XCFramework
 
 ```bash
-git clone https://github.com/your-org/letCodence.git
+git clone https://github.com/ilyasakkus/letCodence.git
 cd letCodence
 
 # Install Apple Silicon (arm64) & Intel (x86_64) Rust targets
