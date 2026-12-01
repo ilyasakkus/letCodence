@@ -9,6 +9,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.appearance = NSAppearance(named: .darkAqua)
 
+        if let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+           let iconImage = NSImage(contentsOf: iconURL)
+        {
+            NSApp.applicationIconImage = iconImage
+        }
+
         if let exportDir = Self.screenshotExportDirectory() {
             NSApp.activate()
             Task { @MainActor in
@@ -18,6 +24,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         NSApp.activate()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        ideState?.terminal.stop()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -47,7 +57,7 @@ struct LetCodenceApp: App {
                     appDelegate.ideState = state
                 }
         }
-        .defaultSize(width: 1260, height: 780)
+        .defaultSize(width: 1280, height: 800)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New File…") {
@@ -97,6 +107,11 @@ struct LetCodenceApp: App {
                     state.activeLeftTool = (state.activeLeftTool == .structure) ? nil : .structure
                 }
                 .keyboardShortcut("7", modifiers: [.command])
+
+                Button("Git / Commit Tool Window") {
+                    state.activeLeftTool = (state.activeLeftTool == .git) ? nil : .git
+                }
+                .keyboardShortcut("9", modifiers: [.command])
 
                 Button("Terminal Tool Window") {
                     state.activeBottomTool = (state.activeBottomTool == .terminal) ? nil : .terminal

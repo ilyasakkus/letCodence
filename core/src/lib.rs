@@ -12,7 +12,8 @@ uniffi::setup_scaffolding!();
 pub use ai::{AiClient, AiError, AiProviderConfig, AiProviderKind, ChatMessage, ChatRole};
 pub use syntax::{HighlightKind, HighlightSpan, SymbolItem, SymbolKind};
 pub use workspace::{
-    CommandOutput, FileNode, FuzzyFileMatch, IdeWorkspace, SearchMatch, WorkspaceError,
+    CommandOutput, FileNode, FuzzyFileMatch, GitCommitEntry, GitFileChange, IdeWorkspace,
+    SearchMatch, WorkspaceError,
 };
 
 /// Real-time metrics for an open editor document buffer.

@@ -69,9 +69,9 @@ enum ScreenshotExporter {
 
         // Compute exact editor canvas rect inside WorkspaceView layout
         let topHeight: CGFloat = 39 + 34 + 25 // Header (39) + TabBar (34) + Breadcrumbs (25)
-        let leftWidth: CGFloat = 39 + (state.activeLeftTool != nil ? 266 : 0)
+        let leftWidth: CGFloat = 39 + (state.activeLeftTool != nil ? 273 : 0)
         let rightWidth: CGFloat = state.isRightAiVisible ? 301 : 0
-        let bottomHeight: CGFloat = 25 + (state.activeBottomTool != nil ? 191 : 0)
+        let bottomHeight: CGFloat = 25 + (state.activeBottomTool != nil ? 196 : 0)
 
         let editorWidth = max(200, size.width - leftWidth - rightWidth)
         let editorHeight = max(160, size.height - topHeight - bottomHeight)

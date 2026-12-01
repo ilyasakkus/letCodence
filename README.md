@@ -55,14 +55,15 @@ LetCodence is an active early-stage open-source project. Here is an honest break
 - **`ropey::Rope` Buffer Engine:** Each open tab owns an independent thread-safe Rust `EditorEngine`. Edits stream across FFI as incremental UTF-16 ranges (`O(log N)`), preserving multi-byte UTF-8 text and emoji surrogate pairs.
 - **Tree-sitter Syntax Highlighting & AST Structure (`⌘7`):** Real `tree-sitter` (`0.27`) highlighting and structural symbol extraction (`struct`, `class`, `enum`, `trait`/`protocol`, `impl`, `fn`/`func`) with live editor breadcrumbs across **Rust, Swift, Python, TypeScript, TSX, JavaScript, Go, Java, C, C++, Shell, TOML, JSON, HTML, CSS, and YAML**.
 - **Fuzzy Go to File (`⌘⇧O`) & Find in Files (`⌘⇧F`):** Instant path fuzzy matching powered by `nucleo-matcher` and workspace-wide literal/regex search with click-to-jump line navigation.
-- **Integrated Command Runner (`⌘4`, `⌃R`):** Run build/test presets (`cargo test`, `cargo check`, `git status`) or custom shell commands asynchronously in the workspace root.
+- **Git Source Control Tool Window (`⌘9`):** Initialize repositories (`git init`), inspect modified/untracked files, stage/unstage individual or all changes, view unified file diffs in editor tabs, commit changes, and browse recent `git log` history.
+- **Interactive PTY `zsh` Terminal (`⌘4`, `⌃R`):** Persistent macOS pseudo-terminal (`openpty` + `/bin/zsh -l -i`) loading your full `~/.zprofile` / `~/.zshrc` environment (`git`, `cargo`, `brew`, `node`, `python`, `swift`), preserving `cd` directory state, command history (`↑`/`↓`), and `^C` (`SIGINT`) job interruption.
 - **BYOK AI Assistant (`⌘,`):** Bring-Your-Own-Key Rust client (`reqwest` + `tokio`) supporting local **Ollama** (`http://localhost:11434/v1`) and **OpenAI-compatible** `/v1/chat/completions` endpoints with optional active-file context.
 
 ### Not Built Yet (Roadmap)
 - [ ] **LSP Client:** Autocomplete, hover documentation, inline compiler diagnostics, and cross-file go-to-definition
-- [ ] **Interactive PTY Terminal:** Full `VT100`/`xterm` pseudo-terminal emulation (currently command-execution output mode)
+- [ ] **Full Terminal Grid Emulator:** Full `VT100`/`xterm` alternate-screen TUI support (e.g., `vim`/`htop` inside the panel)
 - [ ] **Debugger Integration:** Native `LLDB` / Debug Adapter Protocol (`DAP`) breakpoints and variable inspection
-- [ ] **Git Diff & Staging UI:** Inline gutter diff hunks and commit workflow
+- [ ] **Inline Gutter Diffs:** Side-by-side diff editor and merge conflict resolver
 
 <br />
 
@@ -86,6 +87,7 @@ LetCodence is an active early-stage open-source project. Here is an honest break
 | **Close Editor Tab** | `⌘W` |
 | **Toggle Project Explorer** | `⌘1` |
 | **Toggle Structure (AST Outline)** | `⌘7` |
+| **Toggle Git / Commit Panel** | `⌘9` |
 | **Toggle Terminal / Find Panel** | `⌘4` |
 | **Run Selected Build Task** | `⌃R` |
 | **AI Provider Settings (BYOK)** | `⌘,` |

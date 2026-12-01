@@ -6,6 +6,7 @@ import Observation
 enum LeftSidebarTool: String, CaseIterable {
     case project = "Project"
     case structure = "Structure"
+    case git = "Git"
 }
 
 enum BottomPanelTool: String, CaseIterable {
@@ -187,8 +188,11 @@ final class EditorTab: Identifiable {
 @Observable
 final class IdeState {
     private(set) var workspace: IdeWorkspace?
-    private(set) var projectName: String = "Workspace"
+    private var securityScopedURL: URL?
+
+    private(set) var projectName: String = "No Project"
     private(set) var rootPath: String = ""
+    private(set) var isGitRepo: Bool = false
     private(set) var gitBranch: String = ""
     private(set) var indexedFileCount: UInt32 = 0
     private(set) var engineVersion: String
@@ -197,6 +201,11 @@ final class IdeState {
     private(set) var treeRows: [TreeRow] = []
     private var expandedDirectories: Set<String> = []
     var selectedTreePath: String?
+
+    // Git Integration State
+    private(set) var gitChanges: [GitFileChange] = []
+    private(set) var gitCommits: [GitCommitEntry] = []
+    var commitMessageInput: String = ""
 
     // Multi-Tab Editor
     var tabs: [EditorTab] = []
@@ -207,7 +216,7 @@ final class IdeState {
     var activeBottomTool: BottomPanelTool? = .terminal
     var isRightAiVisible: Bool = false
 
-    // Overlays
+    // Overlays & Alerts
     var isGoToFilePresented: Bool = false
     var goToFileQuery: String = ""
     private(set) var fuzzyMatches: [FuzzyFileMatch] = []
@@ -218,17 +227,19 @@ final class IdeState {
     var findUseRegex: Bool = false
     private(set) var searchMatches: [SearchMatch] = []
 
-    // Run & Terminal
-    var selectedRunCommand: String = "cargo test --manifest-path core/Cargo.toml --lib"
-    let presetRunCommands: [String] = [
-        "cargo test --manifest-path core/Cargo.toml --lib",
-        "cargo check --manifest-path core/Cargo.toml",
-        "git status --short --branch",
-        "./scripts/build-rust.sh --host-only",
+    var alertErrorMessage: String?
+
+    // Persistent Interactive PTY Terminal + Quick Run
+    let terminal = PtyTerminalSession()
+    var selectedRunCommand: String = "git status"
+    var presetRunCommands: [String] = [
+        "git status",
+        "cargo test",
+        "cargo check",
+        "swift build",
+        "npm test",
     ]
     var terminalInput: String = ""
-    private(set) var terminalLog: String = ""
-    private(set) var isRunningCommand: Bool = false
 
     // Status Bar
     private(set) var statusText: String = "Ready"
@@ -245,7 +256,7 @@ final class IdeState {
     private(set) var aiChat: [ChatEntry] = [
         ChatEntry(
             isUser: false,
-            text: "BYOK AI ready. Connect a local Ollama model or OpenAI-compatible key in Settings (⌘,) and ask about your active buffer."
+            text: "BYOK AI ready. Configure a local Ollama model or OpenAI-compatible key in Settings (⌘,) and ask about your active buffer."
         )
     ]
 
@@ -257,11 +268,15 @@ final class IdeState {
     init(initialWorkspacePath: String? = nil) {
         self.engineVersion = coreVersion()
 
-        let resolvedRoot = Self.resolveInitialWorkspace(explicit: initialWorkspacePath)
-        openWorkspace(at: resolvedRoot)
+        let isScreenshotExport = CommandLine.arguments.contains("--export-screenshots")
+        if let candidate = Self.resolveInitialWorkspace(explicit: initialWorkspacePath) {
+            openWorkspace(at: candidate, showAlertOnFailure: false, startPty: !isScreenshotExport)
+        } else if !isScreenshotExport {
+            terminal.start(workingDirectory: NSHomeDirectory())
+        }
     }
 
-    private static func resolveInitialWorkspace(explicit: String?) -> String {
+    private static func resolveInitialWorkspace(explicit: String?) -> String? {
         if let explicit, FileManager.default.fileExists(atPath: explicit) {
             return explicit
         }
@@ -274,33 +289,89 @@ final class IdeState {
             }
         }
 
-        let repoCandidate = "/Users/ilyasakkus/Documents/letCodence"
-        if FileManager.default.fileExists(atPath: repoCandidate) {
-            return repoCandidate
+        if let bookmarkData = UserDefaults.standard.data(forKey: "LetCodence.workspaceBookmark") {
+            var isStale = false
+            if let url = try? URL(
+                resolvingBookmarkData: bookmarkData,
+                options: [],
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            ) {
+                let p = url.path(percentEncoded: false)
+                if FileManager.default.isReadableFile(atPath: p) {
+                    return p
+                }
+            }
         }
 
         if let saved = UserDefaults.standard.string(forKey: "LetCodence.lastWorkspace"),
-           FileManager.default.fileExists(atPath: saved)
+           FileManager.default.isReadableFile(atPath: saved)
         {
             return saved
         }
 
-        return FileManager.default.currentDirectoryPath
+        let repoCandidate = "/Users/ilyasakkus/Documents/letCodence"
+        if FileManager.default.isReadableFile(atPath: repoCandidate) {
+            return repoCandidate
+        }
+
+        return nil
     }
 
-    func openWorkspace(at path: String) {
+    func openFolderDialog() {
+        NSApp.activate()
+        let panel = NSOpenPanel()
+        panel.title = "Open Project Folder"
+        panel.prompt = "Open Project"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = false
+
+        let handleChoice: @MainActor (URL) -> Void = { [weak self] chosenURL in
+            guard let self else { return }
+            self.securityScopedURL?.stopAccessingSecurityScopedResource()
+            if chosenURL.startAccessingSecurityScopedResource() {
+                self.securityScopedURL = chosenURL
+            }
+            if let bm = try? chosenURL.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+                UserDefaults.standard.set(bm, forKey: "LetCodence.workspaceBookmark")
+            }
+            let rawPath = chosenURL.path(percentEncoded: false)
+            self.openWorkspace(at: rawPath, showAlertOnFailure: true, startPty: true)
+        }
+
+        if let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible }) {
+            panel.beginSheetModal(for: window) { response in
+                guard response == .OK, let url = panel.url else { return }
+                Task { @MainActor in
+                    handleChoice(url)
+                }
+            }
+        } else if panel.runModal() == .OK, let url = panel.url {
+            handleChoice(url)
+        }
+    }
+
+    func openWorkspace(at path: String, showAlertOnFailure: Bool = true, startPty: Bool = true) {
         do {
             let ws = try IdeWorkspace.open(rootPath: path)
             self.workspace = ws
             self.rootPath = ws.rootPath()
             self.projectName = ws.projectName()
+            self.isGitRepo = ws.isGitRepo()
             self.gitBranch = ws.gitBranch()
             self.indexedFileCount = ws.indexedFileCount()
             UserDefaults.standard.set(self.rootPath, forKey: "LetCodence.lastWorkspace")
 
+            // Always reveal the Project Explorer when opening a folder
+            if activeLeftTool == nil {
+                activeLeftTool = .project
+            }
+
             expandedDirectories.removeAll()
-            // Auto-expand primary source directories for immediate navigation
-            for rel in ["core", "core/src", "macos", "macos/Sources", "macos/Sources/LetCodenceApp", "src", "Sources"] {
+            for rel in ["core", "core/src", "macos", "macos/Sources", "macos/Sources/LetCodenceApp", "src", "Sources", "app", "lib"] {
                 let candidate = (self.rootPath as NSString).appendingPathComponent(rel)
                 if FileManager.default.fileExists(atPath: candidate) {
                     expandedDirectories.insert(candidate)
@@ -308,30 +379,64 @@ final class IdeState {
             }
 
             rebuildTreeRows()
+            refreshGitState()
+            configureRunPresetsForWorkspace()
+
             tabs.removeAll()
             activeTabID = nil
-
             openStarterProjectFiles()
 
-            terminalLog = """
-            LetCodence Integrated Terminal (\(engineVersion))
-            Workspace: \(self.rootPath)  •  Indexed \(indexedFileCount) files
-            Type any shell command below or press ▶ Run in the toolbar.
-            ──────────────────────────────────────────────────────────────────────
-            """
-            statusText = "Indexed \(indexedFileCount) files"
+            if startPty {
+                if terminal.isAlive {
+                    terminal.changeDirectory(self.rootPath)
+                } else {
+                    terminal.start(workingDirectory: self.rootPath)
+                }
+            }
+
+            statusText = "Opened \(projectName) (\(indexedFileCount) files)"
             updateFuzzyResults()
         } catch {
-            statusText = "Workspace open failed: \(error.localizedDescription)"
-            if tabs.isEmpty {
-                let fallback = EditorTab(
-                    untitledName: "Scratchpad.swift",
-                    content: "import Foundation\n\nprint(\"Open a project folder with ⌘O\")\n"
-                )
-                tabs = [fallback]
-                activeTabID = fallback.id
+            let msg = error.localizedDescription
+            statusText = "Failed to open folder: \(msg)"
+            if showAlertOnFailure {
+                alertErrorMessage = msg
+            }
+            if startPty && !terminal.isAlive {
+                terminal.start(workingDirectory: NSHomeDirectory())
             }
         }
+    }
+
+    private func configureRunPresetsForWorkspace() {
+        var presets: [String] = []
+        let fm = FileManager.default
+        let hasRootCargo = fm.fileExists(atPath: (rootPath as NSString).appendingPathComponent("Cargo.toml"))
+        let hasCoreCargo = fm.fileExists(atPath: (rootPath as NSString).appendingPathComponent("core/Cargo.toml"))
+        let hasSwiftPkg = fm.fileExists(atPath: (rootPath as NSString).appendingPathComponent("Package.swift"))
+        let hasPkgJson = fm.fileExists(atPath: (rootPath as NSString).appendingPathComponent("package.json"))
+
+        if hasRootCargo {
+            presets.append("cargo check")
+            presets.append("cargo test")
+            presets.append("cargo run")
+        } else if hasCoreCargo {
+            presets.append("cargo test --manifest-path core/Cargo.toml --lib")
+            presets.append("cargo check --manifest-path core/Cargo.toml")
+        }
+        if hasSwiftPkg {
+            presets.append("swift build")
+            presets.append("swift test")
+        }
+        if hasPkgJson {
+            presets.append("npm run dev")
+            presets.append("npm test")
+        }
+        presets.append("git status -sb")
+        presets.append("ls -la")
+
+        presetRunCommands = presets
+        selectedRunCommand = presets.first ?? "ls -la"
     }
 
     private func openStarterProjectFiles() {
@@ -339,8 +444,12 @@ final class IdeState {
             "core/src/syntax.rs",
             "core/src/lib.rs",
             "macos/Sources/LetCodenceApp/WorkspaceView.swift",
+            "src/main.rs",
+            "src/lib.rs",
+            "Sources/main.swift",
             "Cargo.toml",
             "Package.swift",
+            "package.json",
             "README.md",
         ]
 
@@ -366,17 +475,6 @@ final class IdeState {
         }
     }
 
-    func openFolderDialog() {
-        let panel = NSOpenPanel()
-        panel.title = "Open Project Folder"
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url {
-            openWorkspace(at: url.path)
-        }
-    }
-
     func toggleDirectory(_ node: FileNode) {
         guard node.isDir else {
             openFile(at: node.path)
@@ -398,6 +496,7 @@ final class IdeState {
         var rows: [TreeRow] = []
         appendChildren(of: rootPath, depth: 0, workspace: ws, into: &rows)
         treeRows = rows
+        isGitRepo = ws.isGitRepo()
         gitBranch = ws.gitBranch()
         indexedFileCount = ws.indexedFileCount()
     }
@@ -417,6 +516,112 @@ final class IdeState {
             }
         }
     }
+
+    // MARK: - Git Actions
+
+    func refreshGitState() {
+        guard let ws = workspace else {
+            isGitRepo = false
+            gitBranch = ""
+            gitChanges = []
+            gitCommits = []
+            return
+        }
+        _ = try? ws.refreshIndex()
+        isGitRepo = ws.isGitRepo()
+        gitBranch = ws.gitBranch()
+        if isGitRepo {
+            gitChanges = ws.gitChangedFiles()
+            gitCommits = ws.gitRecentCommits(limit: 20)
+        } else {
+            gitChanges = []
+            gitCommits = []
+        }
+        rebuildTreeRows()
+    }
+
+    func initializeGitRepository() {
+        guard let ws = workspace else { return }
+        do {
+            let msg = try ws.gitInit()
+            refreshGitState()
+            statusText = msg.isEmpty ? "Initialized Git repository" : msg
+        } catch {
+            alertErrorMessage = error.localizedDescription
+        }
+    }
+
+    func toggleStageFile(_ change: GitFileChange) {
+        guard let ws = workspace else { return }
+        do {
+            if change.isStaged {
+                try ws.gitUnstageFile(relativePath: change.relativePath)
+            } else {
+                try ws.gitStageFile(relativePath: change.relativePath)
+            }
+            refreshGitState()
+        } catch {
+            alertErrorMessage = error.localizedDescription
+        }
+    }
+
+    func stageAllChanges() {
+        guard let ws = workspace else { return }
+        do {
+            try ws.gitStageAll()
+            refreshGitState()
+            statusText = "Staged all changes"
+        } catch {
+            alertErrorMessage = error.localizedDescription
+        }
+    }
+
+    func commitStagedChanges() {
+        guard let ws = workspace else { return }
+        let msg = commitMessageInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !msg.isEmpty else {
+            alertErrorMessage = "Please enter a commit message."
+            return
+        }
+        do {
+            // Auto-stage if user hasn't explicitly staged any individual files yet
+            if !gitChanges.contains(where: { $0.isStaged }) && !gitChanges.isEmpty {
+                try ws.gitStageAll()
+            }
+            let summary = try ws.gitCommit(message: msg)
+            commitMessageInput = ""
+            refreshGitState()
+            statusText = summary.components(separatedBy: "\n").first ?? "Committed changes"
+        } catch {
+            alertErrorMessage = error.localizedDescription
+        }
+    }
+
+    func openGitDiff(for change: GitFileChange) {
+        guard let ws = workspace else { return }
+        let diffText = ws.gitDiffFile(relativePath: change.relativePath, isStaged: change.isStaged)
+        let title = "Diff: \((change.relativePath as NSString).lastPathComponent)"
+
+        if let existing = tabs.first(where: { $0.path == nil && $0.title == title }) {
+            _ = try? existing.engine.setText(text: diffText)
+            existing.programmaticText = diffText
+            existing.programmaticRevision &+= 1
+            existing.isDirty = false
+            existing.refreshSyntaxAndSymbols()
+            activeTabID = existing.id
+            return
+        }
+
+        let diffTab = EditorTab(
+            untitledName: title,
+            content: diffText.isEmpty ? "No textual diff available for \(change.relativePath)" : diffText,
+            languageId: "bash"
+        )
+        tabs.append(diffTab)
+        activeTabID = diffTab.id
+    }
+
+    // MARK: - Tabs & File Operations
 
     func openFile(at path: String, jumpToLine: UInt32? = nil) {
         if let existing = tabs.first(where: { $0.path == path }) {
@@ -464,13 +669,13 @@ final class IdeState {
             let panel = NSSavePanel()
             panel.nameFieldStringValue = tab.title
             if panel.runModal() == .OK, let url = panel.url {
-                if let st = try? tab.engine.saveAs(path: url.path) {
-                    tab.path = url.path
+                let savePath = url.path(percentEncoded: false)
+                if let st = try? tab.engine.saveAs(path: savePath) {
+                    tab.path = savePath
                     tab.title = url.lastPathComponent
                     tab.isDirty = st.isDirty
                     tab.refreshSyntaxAndSymbols()
-                    _ = try? workspace?.refreshIndex()
-                    rebuildTreeRows()
+                    refreshGitState()
                     statusText = "Saved \(tab.title)"
                 }
             }
@@ -479,16 +684,18 @@ final class IdeState {
 
         do {
             try tab.save()
-            _ = try? workspace?.refreshIndex()
-            rebuildTreeRows()
+            refreshGitState()
             statusText = "Saved \(tab.relativePath)"
         } catch {
-            statusText = "Save failed: \(error.localizedDescription)"
+            alertErrorMessage = "Save failed: \(error.localizedDescription)"
         }
     }
 
     func promptNewFile(inDirectory dirPath: String? = nil) {
-        guard let ws = workspace else { return }
+        guard let ws = workspace else {
+            openFolderDialog()
+            return
+        }
         let targetDir = dirPath ?? rootPath
 
         let alert = NSAlert()
@@ -498,7 +705,7 @@ final class IdeState {
         alert.addButton(withTitle: "Cancel")
 
         let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
-        input.placeholderString = "example.rs"
+        input.placeholderString = "main.rs"
         alert.accessoryView = input
 
         if alert.runModal() == .alertFirstButtonReturn {
@@ -508,10 +715,10 @@ final class IdeState {
             do {
                 try ws.createFile(path: fullPath, initialContent: "")
                 expandedDirectories.insert(targetDir)
-                rebuildTreeRows()
+                refreshGitState()
                 openFile(at: fullPath)
             } catch {
-                statusText = "Create failed: \(error.localizedDescription)"
+                alertErrorMessage = "Create failed: \(error.localizedDescription)"
             }
         }
     }
@@ -520,7 +727,7 @@ final class IdeState {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 
-    // MARK: - Fuzzy Go to File (⌘⇧O)
+    // MARK: - Search Overlays
 
     func presentGoToFile() {
         goToFileQuery = ""
@@ -535,8 +742,6 @@ final class IdeState {
         }
         fuzzyMatches = ws.fuzzyFindFiles(query: goToFileQuery, limit: 40)
     }
-
-    // MARK: - Find in Files (⌘⇧F)
 
     func presentFindInFiles() {
         isFindInFilesPresented = true
@@ -566,51 +771,27 @@ final class IdeState {
         }
     }
 
-    // MARK: - Run & Terminal Execution
+    // MARK: - Terminal & Task Execution
 
     func executeCommand(_ command: String) {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let ws = workspace, !isRunningCommand else { return }
+        guard !trimmed.isEmpty else { return }
 
         if activeBottomTool == nil {
             activeBottomTool = .terminal
         }
+        if !terminal.isAlive {
+            terminal.start(workingDirectory: rootPath.isEmpty ? NSHomeDirectory() : rootPath)
+        }
+        terminal.sendCommand(trimmed)
+        statusText = "Sent to zsh: \(trimmed)"
 
-        isRunningCommand = true
-        statusText = "Running: \(trimmed)"
-        terminalLog += "\n\n$ \(trimmed)\n"
-
-        let startTime = ContinuousClock.now
+        // Refresh Git & file tree shortly after command runs
         Task {
-            let result: Result<CommandOutput, Error> = await Task.detached {
-                Result { try ws.runCommand(commandLine: trimmed) }
-            }.value
-
-            let elapsed = ContinuousClock.now - startTime
-            let secs = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-            let formattedSecs = String(format: "%.2fs", secs)
-
-            switch result {
-            case .success(let output):
-                if !output.stdout.isEmpty {
-                    terminalLog += output.stdout
-                    if !output.stdout.hasSuffix("\n") { terminalLog += "\n" }
-                }
-                if !output.stderr.isEmpty {
-                    terminalLog += output.stderr
-                    if !output.stderr.hasSuffix("\n") { terminalLog += "\n" }
-                }
-                terminalLog += "[Process exited with code \(output.exitCode) in \(formattedSecs)]"
-                statusText = output.exitCode == 0
-                    ? "Command succeeded (\(formattedSecs))"
-                    : "Command exited with code \(output.exitCode)"
-            case .failure(let err):
-                terminalLog += "Error: \(err.localizedDescription)\n"
-                statusText = "Command failed"
+            try? await Task.sleep(for: .milliseconds(900))
+            if workspace != nil {
+                refreshGitState()
             }
-
-            isRunningCommand = false
-            rebuildTreeRows()
         }
     }
 
